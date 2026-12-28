@@ -99,7 +99,7 @@ mod win {
         match std::fs::read_to_string(&log_path) {
             Ok(text) if !text.trim().is_empty() => print!("{text}"),
             Ok(_) => println!("(empty: LogFile not set in ini, or no USB exchange happened)"),
-            Err(_) => println!("(not created: check LogFile= in winscard-proxy.ini)"),
+            Err(_) => println!("(not created: check LogFile= in winscard.ini)"),
         }
         println!("---- end of log ----");
     }
@@ -247,7 +247,7 @@ mod win {
             println!("winscard.dll not found next to the exe. Extract the zip as-is.");
             return 1;
         }
-        let ini_path = dir.join("winscard-proxy.ini");
+        let ini_path = dir.join("winscard.ini");
         match std::fs::read_to_string(&ini_path) {
             Ok(text) => {
                 for line in text.lines() {
@@ -261,7 +261,7 @@ mod win {
                     }
                 }
             }
-            Err(_) => println!("ini        : winscard-proxy.ini NOT FOUND (virtual reader stays off)"),
+            Err(_) => println!("ini        : winscard.ini NOT FOUND (virtual reader stays off)"),
         }
 
         // Start from a clean proxy log so this run's USB dump is alone.
@@ -374,7 +374,7 @@ mod win {
             Some(n) => n,
             None => {
                 println!("Virtual RW-5100 reader NOT advertised. Check:");
-                println!("  - winscard-proxy.ini has EnableVirtualReader=1");
+                println!("  - winscard.ini has EnableVirtualReader=1");
                 println!("  - RW-5100 is plugged in and bound to WinUSB (Zadig)");
                 println!("  - winscard.dll is the proxy from this package (x64)");
                 let rc = unsafe { release(context) };
