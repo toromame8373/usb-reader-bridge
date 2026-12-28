@@ -25,11 +25,14 @@ the reader bound to WinUSB:
 
 Not yet verified after the latest fix:
 
-- APDU transmit (`SCardTransmit`). The first real APDU was answered by
-  a device NAK frame; the proxy now answers that with a T=1
-  R(other-error) retransmit request and a full I/R/S-block state
-  machine, but a successful APDU response on real hardware is still
-  to be confirmed.
+- APDU transmit (`SCardTransmit`). Real SELECT MF attempts were
+  answered by a device NAK frame; the proxy answers that with a T=1
+  R(other-error) retransmit request, and raw reply frames use header
+  `0x25` (nibble-swapped `0x52`), which the parser now accepts. A
+  successful APDU response on real hardware is still to be confirmed;
+  the verification tool runs an APDU diagnostic sweep (timing, IFSC,
+  post-select procedure, forced T=0, APDU variant) when the first
+  SELECT fails.
 - Other-reader forwarding alongside the virtual reader, and use from
   a real target application folder.
 
