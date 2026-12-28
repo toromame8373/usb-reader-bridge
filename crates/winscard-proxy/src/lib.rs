@@ -7,7 +7,7 @@
 //! readers keep working.
 //!
 //! The virtual reader is advertised only when BOTH hold:
-//!   1. winscard-proxy.ini beside this DLL has EnableVirtualReader=1
+//!   1. winscard.ini beside this DLL has EnableVirtualReader=1
 //!      (or env RW5100_PROXY_ENABLE=1), and
 //!   2. a WinUSB device interface for the RW-5100 is present
 //!      (binding the interface to WinUSB needs a signed driver package
@@ -118,10 +118,10 @@ pub fn dll_dir() -> Option<std::path::PathBuf> {
     }
 }
 
-/// Read one key from winscard-proxy.ini beside this DLL.
+/// Read one key from winscard.ini beside this DLL.
 pub fn ini_value(key: &str) -> Option<String> {
     let dir = dll_dir()?;
-    let text = std::fs::read_to_string(dir.join("winscard-proxy.ini")).ok()?;
+    let text = std::fs::read_to_string(dir.join("winscard.ini")).ok()?;
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with(';') || line.starts_with('#') {
