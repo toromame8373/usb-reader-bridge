@@ -1,0 +1,26 @@
+; Place next to winscard.dll (the proxy) in the application folder.
+; Rename to winscard.ini.
+;
+; 0 = pure forwarding to System32 winscard.dll (safe first test:
+;     existing readers must keep working, RW-5100 not advertised)
+; 1 = also advertise the virtual RW-5100 reader when its WinUSB
+;     device interface is present
+EnableVirtualReader=0
+
+; Reader name shown to the application (optional).
+;ReaderName=RW-5100 USB Smart Card Reader 0
+
+; Debug log for real-hardware bring-up (optional). When set, every USB
+; command/reply frame is dumped in hex to this file (relative paths are
+; resolved beside winscard.dll). APDU payloads are not logged (lengths
+; only); the ATR is logged. Comment out for normal use.
+;LogFile=rw5100-proxy.log
+
+; Diagnostic candidate sweep for Connect (bring-up only): 1 = try
+; reset-sequence candidates A-K in one Connect, restoring the reader
+; before each and logging all results. Leave 0 for normal use.
+DiagnosticCandidates=0
+
+; Diagnostic only: 1 = allow forcing T=0 even when the ATR
+; announces T=1 only (APDU bring-up sweep). Leave 0 normally.
+;DiagnosticForceT0=0
