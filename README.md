@@ -22,19 +22,19 @@ the reader bound to WinUSB:
   reset → GET_ATR → protocol select), T=1, IFSC 124.
 - `SCardStatusW` returns state, protocol and ATR.
 - Card-absent connect fails cleanly with `SCARD_E_NO_SMARTCARD`.
+- APDU transmit (`SCardTransmit`) round-trip: SELECT MF
+  `00 A4 00 00 02 3F 00` first drew a device NAK frame; the proxy
+  answered with a T=1 R(other-error) retransmit request, accepted the
+  R-block reply (raw reply header `0x25`, nibble-swapped `0x52`),
+  retransmitted the I-block, and received the card response
+  `6E 00` (SW=6E00, class byte not supported by that card — a normal
+  card answer proving the transmit path, not a proxy error).
 
-Not yet verified after the latest fix:
+Not yet verified:
 
-- APDU transmit (`SCardTransmit`). Real SELECT MF attempts were
-  answered by a device NAK frame; the proxy answers that with a T=1
-  R(other-error) retransmit request, and raw reply frames use header
-  `0x25` (nibble-swapped `0x52`), which the parser now accepts. A
-  successful APDU response on real hardware is still to be confirmed;
-  the verification tool runs an APDU diagnostic sweep (timing, IFSC,
-  post-select procedure, forced T=0, APDU variant) when the first
-  SELECT fails.
-- Other-reader forwarding alongside the virtual reader, and use from
-  a real target application folder.
+- Other-reader forwarding (`EnableVirtualReader=0` pure forwarding,
+  and other readers listed alongside the virtual reader).
+- Use from a real target application folder (for example TVTest).
 
 ## Layout
 
@@ -69,6 +69,33 @@ cargo build --release --target x86_64-pc-windows-gnu -p winscard-proxy -p rw5100
    then set it to `1` to advertise the virtual reader.
 3. To roll back, delete those two files from the application folder.
    Nothing in System32 is changed.
+
+### Forwarding check (verification tool)
+
+With the proxy DLL, ini and `rw5100-test.exe` in one folder, set
+`EnableVirtualReader=0` in the ini and run:
+
+```powershell
+.\rw5100-test.exe forward
+```
+
+The virtual RW-5100 must not appear; any other readers listed come
+from the real System32 `winscard.dll` through the proxy. If no other
+reader is attached, `SCARD_E_NO_READERS_AVAILABLE` is also a valid
+forwarding result. Set `EnableVirtualReader=1` again afterwards and
+run `.\rw5100-test.exe` for the virtual-reader check; other readers
+should then be listed alongside the virtual one.
+
+### Target application folder (e.g. TVTest)
+
+1. First run both checks above in a test folder.
+2. Copy `winscard.dll` and `winscard-proxy.ini`
+   (`EnableVirtualReader=1`, logging off, diagnostics off) into the
+   application folder, next to its x64 executable. Do not overwrite
+   anything in System32.
+3. Start the application and confirm the virtual reader can be
+   selected and that existing readers still work.
+4. Roll back by deleting those two files from the application folder.
 
 Optional debug logging: set `LogFile=rw5100-proxy.log` in the ini.
 USB frames are dumped in hex; APDU payloads are not logged (lengths
