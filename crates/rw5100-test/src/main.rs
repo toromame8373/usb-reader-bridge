@@ -5,7 +5,7 @@
 //! walks: EstablishContext -> ListReaders -> Connect (virtual reader)
 //! -> Status/ATR -> one harmless generic APDU (SELECT MF) ->
 //! Disconnect -> ReleaseContext. Every stage prints its return code
-//! in hex. No card-ID or personal-data reads are performed.
+//! in hex. No CAS commands and no card-ID reads are performed.
 //!
 //! Exit codes: 0 = connect+status OK, 1 = DLL load problem,
 //! 2 = context/list problem or virtual reader not advertised,
@@ -125,10 +125,94 @@ mod win {
         }
     }
 
+
+    /// One SELECT attempt; prints label, rc and SW. True on success.
+    fn attempt_select(
+        transmit: Transmit,
+        card: usize,
+        active: u32,
+        apdu: &[u8],
+        label: &str,
+    ) -> bool {
+        let send_pci = ScardIoRequest { protocol: active, pci_length: 8 };
+        let mut recv_pci = ScardIoRequest { protocol: 0, pci_length: 8 };
+        let mut recv = [0u8; 258];
+        let mut recv_len: u32 = recv.len() as u32;
+        println!("    [{label}] APDU -> {}", hex(apdu));
+        let rc = unsafe {
+            transmit(
+                card,
+                &send_pci,
+                apdu.as_ptr(),
+                apdu.len() as u32,
+                &mut recv_pci,
+                recv.as_mut_ptr(),
+                &mut recv_len,
+            )
+        };
+        stage(&format!("SCardTransmit {label}"), rc);
+        if rc == SCARD_S_SUCCESS && recv_len >= 2 {
+            let resp = &recv[..recv_len as usize];
+            println!("    [{label}] APDU <- {}", hex(resp));
+            println!(
+                "    [{label}] SW = {:02X}{:02X}",
+                resp[resp.len() - 2],
+                resp[resp.len() - 1]
+            );
+            true
+        } else {
+            if rc == SCARD_S_SUCCESS {
+                println!(
+                    "    [{label}] APDU <- {} (short response)",
+                    hex(&recv[..recv_len as usize])
+                );
+            }
+            false
+        }
+    }
+
+    /// Disconnect + reconnect with one protocol mask; updates
+    /// card/active on success. Diagnostic env vars for the proxy
+    /// (RW5100_DIAG_*) must be set by the caller before this call.
+    fn reconnect(
+        disconnect: Disconnect,
+        connect: ConnectW,
+        context: usize,
+        reader_name: &str,
+        preferred: u32,
+        card: &mut usize,
+        active: &mut u32,
+        label: &str,
+    ) -> bool {
+        let rc = unsafe { disconnect(*card, SCARD_LEAVE_CARD) };
+        stage(&format!("SCardDisconnect {label}"), rc);
+        let mut new_card: usize = 0;
+        let mut new_active: u32 = 0;
+        let rc = unsafe {
+            connect(
+                context,
+                wide(reader_name).as_ptr(),
+                SCARD_SHARE_SHARED,
+                preferred,
+                &mut new_card,
+                &mut new_active,
+            )
+        };
+        stage(&format!("SCardConnectW {label}"), rc);
+        if rc == SCARD_S_SUCCESS {
+            *card = new_card;
+            *active = new_active;
+            println!("    [{label}] active protocol = {new_active} (1=T=0, 2=T=1)");
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn run() -> i32 {
         println!("RW-5100 proxy winscard verification (real hardware UNVERIFIED)");
         println!();
-        println!("LED check first:");
+        println!("LED check first (official manual):");
         println!("  green slow blink (1 per 2s) = ready, waiting for a card");
         println!("  green solid                 = card recognized, readable");
         println!("  red solid                   = driver not working");
@@ -292,10 +376,10 @@ mod win {
                     println!("      sequence is knocking the reader into the error state.");
                     println!("    - Red blinking already at insert = card not recognized");
                     println!("      (orientation/contacts/card type).");
-                    println!("    Another ISO7816 contact card (ATR only, no personal");
-                    println!("    data) separates card-type issues from");
+                    println!("    Another ISO7816 contact card (e.g. My Number card, ATR");
+                    println!("    only, no personal data) separates card-type issues from");
                     println!("    reader/sequence issues. Also tell us the card type");
-                    println!("    (card type).");
+                    println!("    (B-CAS / C-CAS / My Number / other).");
                 }
                 0x8010_0017 => println!("    Reader unavailable: WinUSB open/transfer failed. Check the Zadig binding; see log below."),
                 0x8010_0010 => println!("    Not ready: device reply could not be parsed. Raw reply is in the log below."),
@@ -340,37 +424,81 @@ mod win {
         // No Le, so only a status word comes back (9000, or 61xx/6Axx
         // style answers are equally fine). GET RESPONSE alone was used
         // before and depends on pending-response card state, so it is
-        // not a deterministic probe. No card-ID or
+        // not a deterministic probe. No CAS command, no card-ID or
         // personal-data read; any SW proves the transmit path. On
         // SW=61xx we deliberately do NOT issue GET RESPONSE.
-        let apdu: [u8; 7] = [0x00, 0xA4, 0x00, 0x00, 0x02, 0x3F, 0x00];
-        let send_pci = ScardIoRequest { protocol: active, pci_length: 8 };
-        let mut recv_pci = ScardIoRequest { protocol: 0, pci_length: 8 };
-        let mut recv = [0u8; 258];
-        let mut recv_len: u32 = recv.len() as u32;
-        println!("    APDU -> {}", hex(&apdu));
-        let rc = unsafe {
-            transmit(
-                card,
-                &send_pci,
-                apdu.as_ptr(),
-                apdu.len() as u32,
-                &mut recv_pci,
-                recv.as_mut_ptr(),
-                &mut recv_len,
-            )
-        };
-        stage("5 SCardTransmit (SELECT MF)", rc);
-        if rc == SCARD_S_SUCCESS && recv_len >= 2 {
-            let resp = &recv[..recv_len as usize];
-            println!("    APDU <- {}", hex(resp));
-            println!(
-                "    SW = {:02X}{:02X}",
-                resp[resp.len() - 2],
-                resp[resp.len() - 1]
-            );
-        } else if rc == SCARD_S_SUCCESS {
-            println!("    APDU <- {} (short response)", hex(&recv[..recv_len as usize]));
+        let select_mf: [u8; 7] = [0x00, 0xA4, 0x00, 0x00, 0x02, 0x3F, 0x00];
+        let mut ok = attempt_select(transmit, card, active, &select_mf, "A normal SELECT MF");
+
+        // ---- APDU diagnostic sweep (only when A failed): one run
+        // separates timing / IFSC / post-select procedure / T=0 /
+        // APDU-variant causes. Each candidate reconnects first
+        // (recovery + reset + ATR + protocol select in the proxy),
+        // except B which retries on the same connection after 1 s.
+        // Proxy-side variations are selected with RW5100_DIAG_*
+        // environment variables, cleared after each candidate.
+        // A failing candidate can take ~15 s (device NAK timeouts),
+        // so the whole sweep can take a couple of minutes.
+        if !ok {
+            println!();
+            println!("SELECT failed; running APDU diagnostic sweep B-G.");
+            println!("This can take a couple of minutes. LED state is useful.");
+            // B: timing - same connection, 1 s later.
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            ok = attempt_select(transmit, card, active, &select_mf, "B retry after 1s");
+            // C: timing - fresh Connect (T=1 only), 1 s settle.
+            if !ok && reconnect(disconnect, connect, context, &virtual_name,
+                                 SCARD_PROTOCOL_T1, &mut card, &mut active, "C") {
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+                ok = attempt_select(transmit, card, active, &select_mf,
+                                    "C reconnect T=1 + 1s settle");
+            }
+            // D: IFSC capped at 32 instead of the ATR value.
+            if !ok {
+                std::env::set_var("RW5100_DIAG_IFSC", "32");
+                let connected = reconnect(disconnect, connect, context, &virtual_name,
+                                          SCARD_PROTOCOL_T1, &mut card, &mut active, "D");
+                std::env::remove_var("RW5100_DIAG_IFSC");
+                if connected {
+                    ok = attempt_select(transmit, card, active, &select_mf,
+                                        "D IFSC=32");
+                }
+            }
+            // E: extra STATUS + GET_ATR after protocol selection.
+            if !ok {
+                std::env::set_var("RW5100_DIAG_POST_SELECT", "1");
+                let connected = reconnect(disconnect, connect, context, &virtual_name,
+                                          SCARD_PROTOCOL_T1, &mut card, &mut active, "E");
+                std::env::remove_var("RW5100_DIAG_POST_SELECT");
+                if connected {
+                    ok = attempt_select(transmit, card, active, &select_mf,
+                                        "E post-select STATUS+GET_ATR");
+                }
+            }
+            // F: T=0 forced (ATR announces T=1 only; diagnostic).
+            if !ok {
+                std::env::set_var("RW5100_DIAG_FORCE_T0", "1");
+                let connected = reconnect(disconnect, connect, context, &virtual_name,
+                                          SCARD_PROTOCOL_T0, &mut card, &mut active, "F");
+                std::env::remove_var("RW5100_DIAG_FORCE_T0");
+                if connected {
+                    ok = attempt_select(transmit, card, active, &select_mf,
+                                        "F forced T=0");
+                }
+            }
+            // G: APDU variant SELECT MF with P2=0x0C (no response data).
+            if !ok && reconnect(disconnect, connect, context, &virtual_name,
+                                 SCARD_PROTOCOL_T1, &mut card, &mut active, "G") {
+                let select_mf_0c: [u8; 7] = [0x00, 0xA4, 0x00, 0x0C, 0x02, 0x3F, 0x00];
+                ok = attempt_select(transmit, card, active, &select_mf_0c,
+                                    "G SELECT MF P2=0C");
+            }
+            println!();
+            if ok {
+                println!("APDU diagnostic sweep: a candidate SUCCEEDED (see label above).");
+            } else {
+                println!("APDU diagnostic sweep: all candidates failed; log below is the evidence.");
+            }
         }
 
         // ---- Disconnect / Release
