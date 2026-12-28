@@ -1,9 +1,12 @@
 //! RW-5100 (VID 04DD / PID 9259) protocol framing, original implementation.
 //!
-//! Original implementation of the device protocol, written from observed
-//! device behaviour. Connect/ATR were verified on real hardware
-//! 2026-12-28 (recovery-first sequence, T=1, IFSC 124); APDU transmit
-//! after the device-NAK/R-block fix is still UNVERIFIED.
+//! Facts used here come from static analysis of the publicly distributed
+//! official driver package and from publicly readable protocol descriptions.
+//! No proprietary binary code is reused. Connect/ATR were verified on real
+//! hardware 2026-12-28 (candidate A sequence, T=1 card, IFSC 124); APDU
+//! transmit is still UNVERIFIED: the first SELECT MF got a device NAK,
+//! and the R(other-error) answer came back as a raw reply frame with
+//! header 0x25 (nibble-swapped 0x52), which the parser now accepts.
 //!
 //! Wire format summary (bulk OUT / bulk IN, 64-byte OUT packet size):
 //!   command frame: [0x12, seq, nargs+2, 0x01, opcode, args..., LRC]
@@ -34,12 +37,13 @@ pub mod op {
     pub const RESET: u8 = 0xD1;
     pub const POWER_OFF: u8 = 0xD0;
     pub const RECOVER: u8 = 0x41; // after POWER_OFF in recovery sequence
-    /// Card-presence check opcode:
+    /// Card-presence check used by the official driver's tracking
+    /// callback and one vendor IOCTL (static analysis 2026-12-28):
     /// reply byte 6 == 0xAD means no card. No args.
     pub const PRESENCE: u8 = 0x39;
     /// Vendor-control opcodes reached only through vendor IOCTLs with a
     /// caller-supplied byte (args {0x00, value}); NOT part of the IFD
-    /// Power/Reset/SetProtocol path, and their
+    /// Power/Reset/SetProtocol path in the official driver, and their
     /// effect is undetermined, so the proxy never sends them.
     pub const VENDOR_B0: u8 = 0xB0;
     pub const VENDOR_D8: u8 = 0xD8;
@@ -49,7 +53,7 @@ pub mod op {
 /// sequence, tried in order by the proxy when the ini enables
 /// DiagnosticCandidates. Every candidate is preceded by the restore
 /// sequence (POWER_OFF, wait, RECOVER) in the caller; the fields here
-/// only describe what differs after that restore. The standard
+/// only describe what differs after that restore. The official-driver
 /// sequence (STATUS, 500 ms wait when bits == 0x28, D1 arg 0, GET_ATR)
 /// is candidate A; the rest vary exactly one factor each (settle time,
 /// D1 arg, presence opcode, re-INIT, GET_ATR before reset, extra
@@ -74,7 +78,7 @@ pub struct DiagCandidate {
     /// Send STATUS twice in a row (sequence-parity variation).
     pub double_status: bool,
     /// Wait after STATUS before D1, regardless of bits (0 = only the
-    /// standard 500 ms wait when bits == 0x28).
+    /// official 500 ms wait when bits == 0x28).
     pub wait_before_reset_ms: u64,
     /// D1 argument for the reset attempt.
     pub reset_arg: u8,
@@ -97,7 +101,7 @@ const fn cand(id: &'static str, description: &'static str) -> DiagCandidate {
 }
 
 pub const DIAG_CANDIDATES: &[DiagCandidate] = &[
-    cand("A", "standard sequence: STATUS, 500ms if bits=0x28, D1 arg0, GET_ATR"),
+    cand("A", "official sequence: STATUS, 500ms if bits=0x28, D1 arg0, GET_ATR"),
     DiagCandidate { settle_ms: 2000, wait_before_reset_ms: 1000,
         ..cand("B", "long settle: 2s after restore, STATUS, 1s, D1 arg0") },
     DiagCandidate { reset_arg: 3,
@@ -279,7 +283,7 @@ pub fn parse_atr(reply: &[u8]) -> Result<Vec<u8>, FrameError> {
     // No ATR stored in the reader: payload all zero, or first byte 0x00
     // with stale bytes behind it (real hardware 2026-12-28: payload
     // 00 C0 00 00..., where 0xC0 matches the INIT opcode sent earlier;
-    // the ATR is read the ATR from reply byte 5 and
+    // the official parser also reads the ATR from reply byte 5 and
     // expects TS 0x3B/0x3F there, so 0x00 C0 is not an ATR header).
     if src.iter().all(|b| *b == 0) || src[0] == 0 {
         return Err(FrameError::NoAtr);
@@ -380,8 +384,8 @@ pub fn atr_protocols(atr: &[u8]) -> (bool, bool, u8) {
 
 /// First protocol announced by the ATR's TD bytes (0 = T=0, 1 = T=1),
 /// or 0 when no TD announces one (T=0 only). The public user-mode
-/// implementation selects this protocol after reset; PC/SC normally
-/// leaves the choice to the resource manager's
+/// implementation selects this protocol after reset; the official
+/// driver leaves the choice to the PC/SC resource manager's
 /// SetProtocol call. Used when the caller accepts both protocols.
 pub fn atr_first_protocol(atr: &[u8]) -> u8 {
     if atr.len() < 2 {
@@ -442,10 +446,10 @@ pub fn t0_frame(pcb: u8, data: &[u8]) -> Vec<u8> {
 
 /// PCB for a T=1 R-block: 0x80 | (N(R) << 4) | error, where error is
 /// 0 = no error (ack / ready for next chained block), 1 = EDC/LRC error,
-/// 2 = other error. A device NAK frame is answered
+/// 2 = other error. The official driver answers a device NAK frame
 /// (21 .. F? AD ..) during T=1 transmit with R(other-error) to ask the
-/// card/reader to retransmit, up to a small retry limit (the previous
-/// proxy code returned NOT_READY immediately,
+/// card/reader to retransmit, up to a small retry limit (static analysis
+/// 2026-12-28; the previous proxy code returned NOT_READY immediately,
 /// which is what the first real-hardware APDU hit).
 pub fn t1_r_block_pcb(error: u8, nr: u8) -> u8 {
     0x80 | ((nr & 1) << 4) | (error & 0x03)
@@ -466,7 +470,10 @@ pub struct T1Block<'a> {
 }
 
 /// Parse and validate one raw T=1 reply frame:
-/// [0x52, PCB, len, data..., LRC], exact length, whole-frame XOR == 0.
+/// [0x25, PCB, len, data..., LRC], exact length, whole-frame XOR == 0.
+/// The reply header is 0x25, the nibble swap of the 0x52 send header
+/// (real hardware 2026-12-28); 0x52 is also accepted so synthetic
+/// frames built by t1_frame round-trip in tests.
 /// PCB family: 0x80 = R-block, 0xC0 = S-block, otherwise I-block
 /// (both N(S)=0 and N(S)=1 forms). A device NAK frame (0x21 header)
 /// is NOT a T=1 block; callers check is_device_error_frame first.
@@ -474,7 +481,7 @@ pub fn parse_t1_block(frame: &[u8]) -> Result<T1Block<'_>, FrameError> {
     if frame.len() < 4 {
         return Err(FrameError::TooShort);
     }
-    if frame[0] != 0x52 {
+    if frame[0] != 0x25 && frame[0] != 0x52 {
         return Err(FrameError::BadHeader(frame[0]));
     }
     let declared = frame[2] as usize + 4;
@@ -494,14 +501,15 @@ pub fn parse_t1_block(frame: &[u8]) -> Result<T1Block<'_>, FrameError> {
 }
 
 /// Parse and validate one raw T=0 reply frame:
-/// [0x52, PCB, len_hi, len_lo, data..., LRC], exact length, XOR == 0.
+/// [0x25, PCB, len_hi, len_lo, data..., LRC], exact length, XOR == 0.
+/// Reply header 0x25 as in T=1 (0x52 also accepted for round-trips).
 /// Returns the data part (a one-byte 0x60 record is the NULL procedure
 /// byte; the caller then reads the next frame without resending).
 pub fn parse_t0_data(frame: &[u8]) -> Result<&[u8], FrameError> {
     if frame.len() < 5 {
         return Err(FrameError::TooShort);
     }
-    if frame[0] != 0x52 {
+    if frame[0] != 0x25 && frame[0] != 0x52 {
         return Err(FrameError::BadHeader(frame[0]));
     }
     let declared = (((frame[2] as usize) << 8) | frame[3] as usize) + 5;
@@ -793,8 +801,56 @@ mod tests {
     }
 
     #[test]
+    fn real_hardware_select_mf_nak_and_r_block_reply() {
+        // Captured 2026-12-28, normal mode, T=1 card, IFSC=124.
+        // SELECT MF I-block (PCB=0x00, 7-byte APDU) was answered after
+        // ~3.08 s by a device NAK echoing INS=0xA4 in byte 4.
+        let tx = t1_frame(0x00, &[0x00, 0xA4, 0x00, 0x00, 0x02, 0x3F, 0x00]);
+        assert_eq!(
+            tx,
+            vec![0x52, 0x00, 0x07, 0x00, 0xA4, 0x00, 0x00, 0x02, 0x3F, 0x00, 0xCC]
+        );
+        let nak = [0x21u8, 0x00, 0x04, 0x00, 0xA4, 0xF0, 0xAD, 0xDC];
+        assert!(is_device_error_frame(&nak));
+        assert_eq!(lrc(&nak), 0);
+        // R(other-error) nr=0 went out as 52 82 00 D0 and the reader
+        // answered in 15 ms with header 0x25 (nibble-swapped 0x52):
+        // an R-block, PCB=0x82 (other-error, N(R)=0), i.e. a request
+        // to retransmit the I-block with N(S)=0. The old parser
+        // rejected 0x25 and sent R(EDC-error), which was NAKed again
+        // (21 81 04 D3 A4 F0 AD 8E).
+        let r_reply = [0x25u8, 0x82, 0x00, 0xA7];
+        let block = parse_t1_block(&r_reply).unwrap();
+        assert_eq!(block.kind, T1BlockKind::R);
+        assert_eq!(block.pcb, 0x82);
+        assert_eq!(block.pcb & 0x03, 2); // other-error
+        assert_eq!((block.pcb >> 4) & 1, 0); // N(R)=0: retransmit N(S)=0
+        assert!(block.data.is_empty());
+        let nak2 = [0x21u8, 0x81, 0x04, 0xD3, 0xA4, 0xF0, 0xAD, 0x8E];
+        assert!(is_device_error_frame(&nak2));
+        assert_eq!(lrc(&nak2), 0);
+        // A normal I-block reply also uses the 0x25 header
+        // (SW-only answer shape, N(S)=0 and N(S)=1 forms).
+        let i0 = [0x25u8, 0x00, 0x02, 0x6A, 0x81, 0xCC];
+        let b0 = parse_t1_block(&i0).unwrap();
+        assert_eq!(b0.kind, T1BlockKind::I);
+        assert_eq!(b0.data, &[0x6A, 0x81]);
+        let i1 = [0x25u8, 0x40, 0x02, 0x6A, 0x81, 0x8C];
+        assert_eq!(parse_t1_block(&i1).unwrap().pcb, 0x40);
+        // T=0 replies use the same 0x25 header convention.
+        let t0_reply = [0x25u8, 0x00, 0x00, 0x02, 0x90, 0x00, 0xB7];
+        assert_eq!(lrc(&t0_reply), 0);
+        assert_eq!(parse_t0_data(&t0_reply).unwrap(), &[0x90, 0x00]);
+        // Other headers are still rejected.
+        assert_eq!(
+            parse_t1_block(&[0x21, 0x82, 0x00, 0xA3]),
+            Err(FrameError::BadHeader(0x21))
+        );
+    }
+
+    #[test]
     fn diag_candidates_sane() {
-        // Candidate A is the standard sequence; every other candidate
+        // Candidate A is the official sequence; every other candidate
         // varies exactly one factor from it, ids are unique and ordered.
         assert_eq!(DIAG_CANDIDATES[0].id, "A");
         assert_eq!(DIAG_CANDIDATES[0].reset_arg, 0);
