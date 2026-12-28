@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rw5100-core",
+    "crates/rw5100-diag",
+    "crates/rw5100-test",
+    "crates/winscard-proxy",
+]
+
+[profile.release]
+opt-level = 2
+debug = false

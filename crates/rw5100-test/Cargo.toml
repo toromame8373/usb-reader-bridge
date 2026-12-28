@@ -1,0 +1,10 @@
+[package]
+name = "rw5100-test"
+version = "0.1.0"
+edition = "2021"
+description = "RW-5100 proxy winscard.dll verification tool for Windows (x64)"
+license = "MIT"
+
+[[bin]]
+name = "rw5100-test"
+path = "src/main.rs"

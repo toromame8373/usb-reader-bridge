@@ -1,0 +1,6 @@
+[package]
+name = "rw5100-core"
+version = "0.1.0"
+edition = "2021"
+description = "Original RW-5100 protocol framing logic (pure, no I/O)"
+license = "MIT"

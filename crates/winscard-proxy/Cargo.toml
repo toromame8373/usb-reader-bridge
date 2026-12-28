@@ -1,0 +1,13 @@
+[package]
+name = "winscard-proxy"
+version = "0.1.0"
+edition = "2021"
+description = "Proxy winscard.dll: RW-5100 handled locally, other readers forwarded to System32"
+license = "MIT"
+
+[lib]
+name = "winscard"
+crate-type = ["cdylib"]
+
+[dependencies]
+rw5100-core = { path = "../rw5100-core" }

@@ -1,0 +1,9 @@
+[package]
+name = "rw5100-diag"
+version = "0.1.0"
+edition = "2021"
+description = "RW-5100 diagnostic tool for Windows (device enumeration)"
+license = "MIT"
+
+[dependencies]
+rw5100-core = { path = "../rw5100-core" }
