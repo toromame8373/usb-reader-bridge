@@ -51,8 +51,8 @@ Not yet verified:
   Status/ATR → one harmless SELECT MF APDU → Disconnect. It reads no
   card ID or personal data.
 - `crates/rw5100-diag` — read-only device enumeration diagnostic.
-- `winscard-proxy.ini.example` — configuration sample. Copy it next to
-  the proxy DLL as `winscard-proxy.ini`.
+- `winscard.ini.example` — configuration sample. Copy it next to
+  the proxy DLL as `winscard.ini`.
 
 ## Build
 
@@ -68,7 +68,7 @@ cargo build --release --target x86_64-pc-windows-gnu -p winscard-proxy -p rw5100
    does not report a WinUSB compatible ID, so this step is required;
    the only kernel driver involved afterwards is Microsoft's signed
    `winusb.sys`, which is why HVCI can stay on.
-2. Put `winscard.dll` and `winscard-proxy.ini` next to the target
+2. Put `winscard.dll` and `winscard.ini` next to the target
    application's executable, matching its bitness (currently x64
    only). Start with `EnableVirtualReader=0` to verify pure forwarding,
    then set it to `1` to advertise the virtual reader.
@@ -95,7 +95,7 @@ should then be listed alongside the virtual one.
 ### Target application folder (e.g. TVTest)
 
 1. First run both checks above in a test folder.
-2. Copy `winscard.dll` and `winscard-proxy.ini`
+2. Copy `winscard.dll` and `winscard.ini`
    (`EnableVirtualReader=1`, logging off, diagnostics off) into the
    application folder, next to its x64 executable. Do not overwrite
    anything in System32.
