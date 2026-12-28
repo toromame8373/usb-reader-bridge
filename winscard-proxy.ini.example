@@ -19,7 +19,7 @@ EnableVirtualReader=0
 ; Diagnostic candidate sweep for Connect (bring-up only): 1 = try
 ; reset-sequence candidates A-K in one Connect, restoring the reader
 ; before each and logging all results. Leave 0 for normal use.
-;DiagnosticCandidates=0
+DiagnosticCandidates=0
 
 ; Diagnostic only: 1 = allow forcing T=0 even when the ATR
 ; announces T=1 only (APDU bring-up sweep). Leave 0 normally.
