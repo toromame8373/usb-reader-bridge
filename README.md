@@ -22,6 +22,11 @@ the reader bound to WinUSB:
   reset → GET_ATR → protocol select), T=1, IFSC 124.
 - `SCardStatusW` returns state, protocol and ATR.
 - Card-absent connect fails cleanly with `SCARD_E_NO_SMARTCARD`.
+- Forwarding path: with `EnableVirtualReader=0` the virtual reader
+  disappears and the call reaches the real System32 `winscard.dll`
+  (on a machine with no other reader attached it answered
+  `SCARD_E_NO_SERVICE`, the real stack's response with the Smart Card
+  service stopped).
 - APDU transmit (`SCardTransmit`) round-trip: SELECT MF
   `00 A4 00 00 02 3F 00` first drew a device NAK frame; the proxy
   answered with a T=1 R(other-error) retransmit request, accepted the
@@ -32,8 +37,8 @@ the reader bound to WinUSB:
 
 Not yet verified:
 
-- Other-reader forwarding (`EnableVirtualReader=0` pure forwarding,
-  and other readers listed alongside the virtual reader).
+- Other readers actually attached: listing them through the proxy,
+  and alongside the virtual reader.
 - Use from a real target application folder (for example TVTest).
 
 ## Layout
@@ -81,8 +86,9 @@ With the proxy DLL, ini and `rw5100-test.exe` in one folder, set
 
 The virtual RW-5100 must not appear; any other readers listed come
 from the real System32 `winscard.dll` through the proxy. If no other
-reader is attached, `SCARD_E_NO_READERS_AVAILABLE` is also a valid
-forwarding result. Set `EnableVirtualReader=1` again afterwards and
+reader is attached, `SCARD_E_NO_READERS_AVAILABLE` or
+`SCARD_E_NO_SERVICE` (Smart Card service stopped) are also valid
+forwarding results. Set `EnableVirtualReader=1` again afterwards and
 run `.\rw5100-test.exe` for the virtual-reader check; other readers
 should then be listed alongside the virtual one.
 
