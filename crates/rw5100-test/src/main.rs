@@ -210,7 +210,17 @@ mod win {
     }
 
     pub fn run() -> i32 {
-        println!("RW-5100 proxy winscard verification (real hardware UNVERIFIED)");
+        let forward_mode = std::env::args().nth(1).as_deref() == Some("forward");
+        if forward_mode {
+            println!("RW-5100 proxy winscard FORWARDING check");
+            println!("Expectation: ini EnableVirtualReader=0, so the virtual");
+            println!("RW-5100 must NOT appear; other readers are listed by");
+            println!("the real System32 winscard.dll through the proxy.");
+            println!();
+        } else {
+            println!("RW-5100 proxy winscard verification");
+            println!("(Connect/ATR/APDU round-trip verified on real hardware 2026-12-28)");
+        }
         println!();
         println!("LED check first (official manual):");
         println!("  green slow blink (1 per 2s) = ready, waiting for a card");
@@ -299,6 +309,12 @@ mod win {
         };
         stage("1 SCardEstablishContext", rc);
         if rc != SCARD_S_SUCCESS {
+            if forward_mode {
+                println!("Forwarding check: context failed. With EnableVirtualReader=0");
+                println!("this result comes from the real winscard.dll (for example");
+                println!("0x8010001D = Smart Card service stopped). Send this output.");
+                return 2;
+            }
             println!("Context failed. If 0x8010001D, the Smart Card service is stopped");
             println!("and the virtual reader was not advertised (ini=1 and WinUSB");
             println!("binding are both required).");
@@ -314,6 +330,15 @@ mod win {
         };
         stage("2 SCardListReadersW", rc);
         if rc != SCARD_S_SUCCESS {
+            if forward_mode && rc as u32 == 0x8010_002E {
+                println!("    No other readers reported (SCARD_E_NO_READERS_AVAILABLE).");
+                println!("    That is a valid forwarding result when no other reader");
+                println!("    is attached; the virtual RW-5100 is correctly absent.");
+                let rc2 = unsafe { release(context) };
+                stage("3 SCardReleaseContext", rc2);
+                println!("Forwarding check done. Send this whole output back.");
+                return 0;
+            }
             let _ = unsafe { release(context) };
             return 2;
         }
@@ -331,6 +356,19 @@ mod win {
             if is_virtual {
                 virtual_name = Some(name.clone());
             }
+        }
+        if forward_mode {
+            if virtual_name.is_some() {
+                println!("WARNING: virtual RW-5100 appeared. Check that ini has");
+                println!("EnableVirtualReader=0 and restart this tool.");
+            } else {
+                println!("OK: virtual RW-5100 absent; readers above (if any) came");
+                println!("through forwarding from the real winscard.dll.");
+            }
+            let rc = unsafe { release(context) };
+            stage("3 SCardReleaseContext", rc);
+            println!("Forwarding check done. Send this whole output back.");
+            return if virtual_name.is_some() { 2 } else { 0 };
         }
         let virtual_name = match virtual_name {
             Some(n) => n,
