@@ -1,4 +1,4 @@
-//! Virtual RW-5100 reader state (Connect/ATR verified on real hardware 2026-12-28).
+//! Virtual RW-5100 reader state (foundation, real hardware UNVERIFIED).
 //!
 //! One physical reader, one card. Virtual card handles are tagged values
 //! from a registry so they can never collide with real winscard handles:
@@ -130,7 +130,8 @@ fn status_at(state: &mut State) -> Result<(CardState, u8), Long> {
 }
 
 fn exchange(state: &mut State, opcode: u8, args: &[u8]) -> Result<Vec<u8>, Long> {
-    // Sequence-byte policy: every command toggles seq XOR 0x40 BEFORE transfer,
+    // Sequence-byte policy of the official driver (static analysis
+    // 2026-12-28): every command toggles seq XOR 0x40 BEFORE transfer,
     // except STATUS, which toggles only after a successful reply.
     let seq = state.seq.0;
     if opcode != op::STATUS {
@@ -310,8 +311,8 @@ fn run_candidate(state: &mut State, cand: &DiagCandidate) -> Result<Vec<u8>, Lon
             )),
         }
     }
-    // Standard wait: bits exactly 0x28 -> 500 ms before D1, every time.
-    // Candidate B overrides with
+    // Official wait: bits exactly 0x28 -> 500 ms before D1 (inside the
+    // official reset function, every time). Candidate B overrides with
     // a longer unconditional wait.
     let wait = if cand.wait_before_reset_ms > 0 {
         cand.wait_before_reset_ms
@@ -363,7 +364,7 @@ pub fn is_virtual_handle(handle: usize) -> bool {
 /// device NAK (0xAD) and an empty ATR payload, so the recovery is part
 /// of the normal sequence, not just a failure fallback. One full retry
 /// of the same sequence is made on failure.
-fn standard_connect_atr(state: &mut State) -> Result<Vec<u8>, Long> {
+fn official_connect_atr(state: &mut State) -> Result<Vec<u8>, Long> {
     let mut last_rc = SCARD_W_UNRESPONSIVE_CARD;
     for attempt in 1..=2 {
         power_cycle_recovery(state);
@@ -453,14 +454,25 @@ pub fn connect(preferred: u32) -> Result<(usize, u32), Long> {
                 }
             }
         } else {
-            standard_connect_atr(state)?
+            official_connect_atr(state)?
         };
         crate::log_line(&format!("ATR ({} bytes): {}", atr.len(), crate::hex_dump(&atr)));
         let (atr_t0, atr_t1, ifsc) = rw5100_core::atr_protocols(&atr);
         // Both accepted: select the ATR's first announced protocol
         // (public implementation behaviour), not a T=1 preference.
         let first = rw5100_core::atr_first_protocol(&atr);
-        let protocol = if want_t0 && want_t1 && first == 0 && atr_t0 {
+        // Diagnostic only (rw5100-test APDU sweep): force T=0 even
+        // when the ATR announces T=1 only, to separate a T=1 framing
+        // problem from a card/reader problem. Never set in normal use.
+        let force_t0 = want_t0 && !want_t1
+            && (crate::ini_bool("DiagnosticForceT0")
+                || std::env::var("RW5100_DIAG_FORCE_T0").map(|v| v == "1").unwrap_or(false));
+        if force_t0 {
+            crate::log_line("diagnostic: forcing T=0 despite ATR (DiagnosticForceT0)");
+        }
+        let protocol = if force_t0 {
+            1
+        } else if want_t0 && want_t1 && first == 0 && atr_t0 {
             1
         } else if want_t0 && want_t1 && first == 1 && atr_t1 {
             2
@@ -479,6 +491,38 @@ pub fn connect(preferred: u32) -> Result<(usize, u32), Long> {
             return Err(SCARD_E_PROTO_MISMATCH);
         };
         exchange_checked(state, op::RESET, &[(protocol - 1) as u8])?;
+        // Diagnostic only (rw5100-test APDU sweep): extra STATUS +
+        // GET_ATR after protocol selection, and/or an IFSC override,
+        // selected by environment variables the test tool sets for
+        // one Connect at a time. Normal use sets neither.
+        if std::env::var("RW5100_DIAG_POST_SELECT").map(|v| v == "1").unwrap_or(false) {
+            crate::log_line("diagnostic: STATUS + GET_ATR after protocol select");
+            if let Ok((card2, bits2)) = status_at(state) {
+                crate::log_line(&format!(
+                    "post-select STATUS bits=0x{bits2:02X} state={card2:?}"
+                ));
+            }
+            match exchange_checked(state, op::GET_ATR, &[0x0A, 0x00]) {
+                Ok(r) => crate::log_line(&format!(
+                    "post-select GET_ATR parse: {:?}",
+                    parse_atr(&r).map(|a| crate::hex_dump(&a))
+                )),
+                Err(rc) => crate::log_line(&format!(
+                    "post-select GET_ATR failed rc=0x{:08X}", rc as u32
+                )),
+            }
+        }
+        let ifsc = match std::env::var("RW5100_DIAG_IFSC")
+            .ok()
+            .and_then(|v| v.parse::<u8>().ok())
+            .filter(|v| (16..=254).contains(v))
+        {
+            Some(v) => {
+                crate::log_line(&format!("diagnostic: IFSC override {ifsc} -> {v}"));
+                v
+            }
+            None => ifsc,
+        };
         let handle = make_handle(state.next_handle);
         state.next_handle += 1;
         state.sessions.insert(
@@ -692,12 +736,14 @@ fn transmit_t0(state: &mut State, apdu: &[u8]) -> Result<Vec<u8>, Long> {
     Err(SCARD_E_NOT_READY)
 }
 
-/// T=1 transmit state machine. Frame format [0x52, PCB, len, data, LRC],
+/// T=1 transmit state machine. Send frame [0x52, PCB, len, data, LRC],
+/// reply frame header 0x25 (nibble-swapped 0x52, real hardware
+/// 2026-12-28: R-block reply 25 82 00 A7),
 /// I-blocks chunked to IFSC with N(S) in PCB bit 6 and chaining bit
 /// 0x20, R-blocks 0x80 | N(R)<<4 | error, S-blocks 0xC0 family.
 /// Device NAK frames and LRC/length errors are answered with
 /// R(other-error) / R(EDC-error) retransmit requests (retry limit 3),
-/// matching the device's T=1 handling; S(IFS/ABORT/WTX)
+/// matching the official driver's T=1 handling; S(IFS/ABORT/WTX)
 /// requests are answered with the matching S-response. Real-hardware
 /// APDU success is UNVERIFIED after this fix.
 fn transmit_t1(
